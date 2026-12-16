@@ -7,6 +7,8 @@ build/
 dist/
 
 # phototrail caches and outputs (contain personal location data and photo thumbnails)
+# (each report folder also gets its own .gitignore containing '*')
+reports/
 *.db
 *-out/
 greece-2025/

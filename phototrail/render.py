@@ -59,10 +59,10 @@ def write_distinct_csv(path, photos, clock):
 def write_stops_csv(path, stops, clock):
     with open(path, "w", newline="") as fh:
         w = csv.writer(fh)
-        w.writerow(["stop", "kind", "name", "locality", "region", "start_local", "end_local", "lat", "lon",
+        w.writerow(["stop", "kind", "name", "name_status", "locality", "region", "start_local", "end_local", "lat", "lon",
                     "radius_km", "photos", "gps_photos", "filled_photos", "devices", "highlights", "address"])
         for s in stops:
-            w.writerow([s.id, s.kind, s.name, s.locality, s.region,
+            w.writerow([s.id, s.kind, s.name, s.name_status, s.locality, s.region,
                         clock.local(s.start).strftime("%Y-%m-%d %H:%M"), clock.local(s.end).strftime("%Y-%m-%d %H:%M"),
                         _f(s.lat, 5), _f(s.lon, 5), f"{s.radius_km:.2f}", len(s.photos), s.n_gps,
                         len(s.photos) - s.n_gps, "; ".join(f"{d}: {n}" for d, n in Counter(p.device for p in s.photos).most_common()),
@@ -122,13 +122,24 @@ def _same(a: str, b: str) -> bool:
     return k(a) == k(b)
 
 
-def route_names(stops) -> list:
-    """Short stop names in order, skipping pass-throughs and repeats."""
+def route_names(stops, max_len: int = 32) -> list:
+    """Short stop names in order, skipping pass-throughs and repeats.
+
+    Combined names use their landmark part. The town is used instead when the stop is lodging,
+    is named after a street (or only has a street/area fallback name), or its landmark name is
+    still long after shortening.
+    """
     out = []
     for s in stops:
         if s.kind == "pass-through":
             continue
-        n = short_name(s.name)
+        combined = " · " in s.name
+        n = short_name(s.name.split(" · ")[0])          # "Triumphal Arch · Passeig ..." -> the landmark
+        town = s.locality.split(", ")[-1].strip() if s.locality else ""
+        plain_street = s.name_feature == "street" and not combined
+        if town and (s.name.endswith("(lodging)") or s.name_status in ("fallback", "pending")
+                     or plain_street or len(n) > max_len):
+            n = town
         if not out or not _same(out[-1], n):
             out.append(n)
     return out
@@ -150,10 +161,14 @@ def write_markdown(path, stops, photos, clock, title, stats, include_pass_throug
                 name += " — also " + "; ".join(s.highlights)
             if s.kind == "overnight":
                 name += " *(overnight)*"
+            if s.name_status == "pending":
+                name += " ⚠ *name pending*"
             out.append(f"| {s.id} | {d:%a %d %b} | {_span(s, clock)} | {name} | {s.locality}{', ' + s.region if s.region else ''} "
                        f"| {s.lat:.4f}, {s.lon:.4f} | {len(s.photos)} |")
     route = route_names(stops)
     out += ["", "**Route:** " + " → ".join(route), ""]
+    if any(s.name_status == "pending" for s in stops):
+        out.append("_⚠ Names marked pending are provisional: the landmark lookup failed. Re-run to fill them in._")
     if not include_pass_through and any(s.kind == "pass-through" for s in stops):
         out.append(f"_{sum(s.kind == 'pass-through' for s in stops)} brief pass-through stops are hidden here; see stops.csv._")
     open(path, "w").write("\n".join(out) + "\n")
@@ -214,7 +229,7 @@ def write_html(path, stops, photos, clock, title, stats):
             day=day_index[d], dayLabel=f"{d:%a %d %b}", span=_span(s, clock),
             startMin=ls.hour * 60 + ls.minute,
             endMin=(le.date() - d).days * 1440 + le.hour * 60 + le.minute,
-            photos=len(s.photos), gps=s.n_gps, highlights=s.highlights, thumbs=s.thumbs,
+            photos=len(s.photos), gps=s.n_gps, status=s.name_status, highlights=s.highlights, thumbs=s.thumbs,
             devices=[f"{k}: {v}" for k, v in Counter(p.device for p in s.photos).most_common()]))
     pts = [[round(p.lat, 5), round(p.lon, 5), 1 if p.has_gps else 0, p.stop_id or 0]
            for p in photos if p.has_loc and p.dup_of is None]
@@ -248,6 +263,7 @@ main{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(340px,1fr);gap:1
 .card.pass{opacity:.7;padding:6px 12px}.card.pass .thumbs{display:none}
 .row{display:flex;align-items:baseline;gap:8px}.num{font-weight:700;color:var(--c);min-width:22px}
 .nm{font-weight:600}.tm{margin-left:auto;color:var(--mute);font-variant-numeric:tabular-nums;white-space:nowrap}
+.tag.warn{color:#b45309;border-color:#f59e0b}
 .sub{color:var(--mute);font-size:12.5px;margin:2px 0 0 30px}.tag{font-size:11px;border:1px solid var(--line);border-radius:4px;padding:0 5px;margin-left:4px;color:var(--mute)}
 .thumbs{display:flex;gap:6px;margin:8px 0 0 30px;overflow:hidden}.thumbs img{height:74px;border-radius:6px;object-fit:cover;flex:0 0 auto}
 #tl{margin:0 28px 28px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 16px}
@@ -297,7 +313,7 @@ const lg=L.control({position:'bottomleft'});lg.onAdd=()=>{const d=L.DomUtil.crea
 const list=document.getElementById('list');
 D.days.forEach((d,i)=>{const h=document.createElement('div');h.className='day';h.innerHTML=`<span class="sw" style="background:${d.color}"></span>${esc(d.label)}`;list.appendChild(h);
   d.stops.forEach(id=>{const s=byId[id];const c=document.createElement('div');c.className='card'+(s.kind==='pass-through'?' pass':'');c.id='card'+id;c.style.setProperty('--c',d.color);
-    const tags=(s.kind!=='visit'?`<span class="tag">${s.kind}</span>`:'');
+    const tags=(s.kind!=='visit'?`<span class="tag">${s.kind}</span>`:'')+(s.status==='pending'?`<span class="tag warn" title="Landmark lookup failed; re-run to get the real name">name pending</span>`:'');
     c.innerHTML=`<div class="row"><span class="num">${id}</span><span class="nm">${esc(s.name)}</span>${tags}<span class="tm">${esc(s.span)}</span></div>
       <div class="sub">${esc([s.locality,s.region].filter(Boolean).join(' · '))}${s.highlights.length?'<br>Also: '+s.highlights.map(esc).join(' · '):''}<br>${s.photos} photos (${s.gps} GPS, ${s.photos-s.gps} filled) · ${esc(s.devices.join(', '))}</div>
       <div class="thumbs">${s.thumbs.map(t=>`<img loading="lazy" src="${t.src}" title="${esc(t.file)}">`).join('')}</div>`;

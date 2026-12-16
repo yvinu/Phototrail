@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import bisect
+import statistics
 from collections import Counter, defaultdict
 from datetime import timedelta, timezone
 
-from .geo import haversine_km
+from .geo import haversine_km, medoid
 from .models import Photo, Stop, is_phone
 
 
@@ -36,30 +37,42 @@ def _centroid(ps):
     return sum(p.lat for p in ps) / len(ps), sum(p.lon for p in ps) / len(ps)
 
 
-def segment(photos: list[Photo], dist_km: float = 1.5, gap_min: float = 90) -> list[list[Photo]]:
-    """Time-ordered segmentation: new stop when > dist_km from the running centroid or > gap_min idle."""
+def _median(ps):
+    return statistics.median(p.lat for p in ps), statistics.median(p.lon for p in ps)
+
+
+def segment(photos: list[Photo], dist_km: float = 0.75, gap_min: float = 90,
+            hop_km: float = 0.4, hop_min: float = 20) -> list[list[Photo]]:
+    """Time-ordered segmentation. A photo starts a new stop when it is
+    * more than dist_km from the current stop's median point, or
+    * more than gap_min after the previous photo, or
+    * more than hop_km from the previous photo AND more than hop_min after it (you moved on).
+    """
     pts = sorted((p for p in photos if p.has_loc and p.t_utc and p.dup_of is None), key=lambda p: p.t_utc)
     groups: list[list[Photo]] = []
-    gap = timedelta(minutes=gap_min)
+    gap, hop_t = timedelta(minutes=gap_min), timedelta(minutes=hop_min)
     for p in pts:
         if groups:
             g = groups[-1]
-            clat, clon = _centroid(g)
-            if haversine_km(clat, clon, p.lat, p.lon) <= dist_km and p.t_utc - g[-1].t_utc <= gap:
+            prev = g[-1]
+            dt = p.t_utc - prev.t_utc
+            mlat, mlon = _median(g)
+            jump = haversine_km(prev.lat, prev.lon, p.lat, p.lon) > hop_km and dt > hop_t
+            if haversine_km(mlat, mlon, p.lat, p.lon) <= dist_km and dt <= gap and not jump:
                 g.append(p)
                 continue
         groups.append([p])
     return groups
 
 
-def merge_revisits(groups, clock: TripClock, dist_km: float = 1.5, overnight_max_h: float = 16):
+def merge_revisits(groups, clock: TripClock, dist_km: float = 0.75, overnight_max_h: float = 16):
     """Merge consecutive groups at the same place: same local day, or across one night."""
     out = []
     for g in groups:
         if out:
             a = out[-1]
-            la, lo = _centroid(a)
-            lb, lob = _centroid(g)
+            la, lo = _median(a)
+            lb, lob = _median(g)
             if haversine_km(la, lo, lb, lob) <= dist_km:
                 ea, sb = clock.local(a[-1].t_utc), clock.local(g[0].t_utc)
                 same_day = ea.date() == sb.date()
@@ -94,13 +107,17 @@ def dense_spots(ps, k=4, min_sep_km=0.3, min_photos=4):
     return out
 
 
-def build_stops(photos: list[Photo], clock: TripClock, dist_km: float = 1.5, gap_min: float = 90) -> list[Stop]:
-    groups = merge_revisits(segment(photos, dist_km, gap_min), clock, dist_km)
+def build_stops(photos: list[Photo], clock: TripClock, dist_km: float = 0.75, gap_min: float = 90,
+                hop_km: float = 0.4, hop_min: float = 20) -> list[Stop]:
+    groups = merge_revisits(segment(photos, dist_km, gap_min, hop_km, hop_min), clock, dist_km)
     stops = []
     for i, g in enumerate(groups, 1):
         g.sort(key=lambda p: p.t_utc)
         s = Stop(id=i, photos=g)
-        s.lat, s.lon = _centroid(g)
+        # position = medoid of the GPS photos: always a real photo location, never pulled
+        # off a promenade into a side street by a few outliers (an average can be)
+        src = [(p.lat, p.lon) for p in g if p.has_gps] or [(p.lat, p.lon) for p in g]
+        s.lat, s.lon = medoid(src)
         s.radius_km = max(haversine_km(s.lat, s.lon, p.lat, p.lon) for p in g)
         spots = dense_spots(g, k=1)
         s.anchor_lat, s.anchor_lon = (spots[0][0], spots[0][1]) if spots else (s.lat, s.lon)

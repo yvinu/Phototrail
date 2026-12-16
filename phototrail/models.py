@@ -56,6 +56,8 @@ class Stop:
     region: str = ""
     address: str = ""
     highlights: list = field(default_factory=list)   # list[str]
+    name_feature: str = ""     # poi | street | area: what the name's main feature is
+    name_status: str = ""      # landmark | fallback | pending (lookup failed) | "" (not geocoded)
     thumbs: list = field(default_factory=list)       # data: URIs
 
     @property

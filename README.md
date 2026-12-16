@@ -1,4 +1,4 @@
-# Phototrail v0.1
+# Phototrail v0.2
 
 Turns folders of photos (phones, DSLRs, mirrorless cameras, glasses, screenshots) into a trip itinerary. It writes a map-and-timeline web page, a Markdown itinerary, and CSV and GPX files.
 
@@ -9,7 +9,7 @@ Turns folders of photos (phones, DSLRs, mirrorless cameras, glasses, screenshots
 
 ## Usage
 ```bash
-python3 -m phototrail run ~/Pictures/Trip/day1 ~/Pictures/Trip/day2 --out trip-out --geocode --title "My trip"
+python3 -m phototrail run ~/Pictures/Trip/day1 ~/Pictures/Trip/day2 --out reports/my-trip --geocode --title "My trip"
 ```
 ```bash
 python3 -m phototrail devices ~/Pictures/Trip/day1
@@ -20,11 +20,13 @@ pip install -e .
 ```
 
 ### Outputs (in `--out`)
+Reports contain personal location data. Each report folder gets its own `.gitignore` (`*`), so it is never committed whatever it is called. `reports/` is also ignored.
+
 | File | Contents |
 |---|---|
 | `trip.html` | Interactive route map, itinerary cards with thumbnails, and a day timeline, all linked. The data is embedded in the file; the map tiles and Leaflet load from the internet. |
 | `itinerary.md` | The itinerary table and route summary |
-| `stops.csv` | One row per stop: type (visit, pass-through or overnight), name, time window, centroid, radius, photo counts, devices |
+| `stops.csv` | One row per stop: type (visit, pass-through or overnight), name, name status (`landmark`, `fallback` or `pending`), time window, position, radius, photo counts, devices |
 | `distinct_locations.csv` | Distinct EXIF GPS points, rounded to about 11 m and to the minute |
 | `photos.csv` | Every file: device, local time and UTC, camera clock and offset, location, location source, confidence, reason, stop, duplicate-of |
 | `route.gpx` | Stops as waypoints and the route as a track |
@@ -45,18 +47,31 @@ pip install -e .
    3. `xdev`: the nearest GPS fix from any device (`--fill-window`)
    4. `stop`: the photo was taken during a stop's time window (`--no-stop-fill` to skip)
 6. **Cluster:**
-   - A new stop starts when a photo is more than `--dist-km` (default 1.5) from the current stop, or more than `--gap-min` (default 90) minutes after the previous photo.
+   - A new stop starts when a photo is:
+     - more than `--dist-km` (default 0.75) from the current stop's median point, or
+     - more than `--gap-min` (default 90) minutes after the previous photo, or
+     - more than `--hop-km` (default 0.4) from the previous photo **and** more than `--hop-min` (default 20) minutes after it. This is a move, not a walk around the same place.
+   - A stop's position is the medoid of its GPS photos (always a real photo location), so a few outliers can't pull the pin into a side street.
    - Consecutive stops at the same place on the same day are merged, and so are evening-plus-next-morning stops at the same place.
    - Each stop is classed as *visit*, *pass-through* (fewer than 3 photos in under 10 minutes) or *overnight*.
-7. **Geocode** (`--geocode`, opt-in): OpenStreetMap Nominatim for the address, Overpass for the nearest named landmark.
-   - Only coordinates are sent.
-   - Requests are spaced at least 1.1 s apart, and Overpass falls back to mirror servers when one fails.
-   - Results are cached in `~/.cache/phototrail/geocache.db`.
-   - **Stop names follow where the photos were taken.** A stop is named after the landmark whose outline (or 80 m radius) contains the most of its photos. Score: priority + 10 × share of photos inside, and the landmark must contain at least 5% of the photos. So your apartment beats a famous museum 100 m away.
-   - If no landmark contains the photos (shots of a monastery from the road), the most important landmark within 250 m is used. Otherwise the name falls back to "neighbourhood, town".
+7. **Geocode** (`--geocode`, opt-in): OpenStreetMap Nominatim for the address; Overpass for nearby landmarks and for promenades, parks and squares.
+   - Only coordinates (and Wikidata IDs) are sent.
+   - Requests are spaced `--lookup-interval` seconds apart (default **3 s**).
+   - Overpass servers are tried in order: maps.mail.ru, then overpass-api.de. A server that returns an HTML error page instead of data is skipped for the rest of the run. Use your own server(s) with `--overpass-url URL` (repeatable) or `PHOTOTRAIL_OVERPASS=url1,url2`.
+   - Requests are kept small: two spots per request. Landmarks and street/park shapes are fetched separately, so one failing doesn't lose the other. Only walkable streets are fetched.
+   - Results are cached in `~/.cache/phototrail/geocache.db`. Failed or truncated (timed-out) responses are never cached, so a re-run fetches only what's missing. `--retry-landmarks` retries busy servers up to 3 rounds, 30 s apart.
+   - **Stop names follow where the photos were taken.** Candidates are:
+     - landmarks (outline, or 80 m around a point)
+     - promenades and pedestrian streets (photos within 30 m of the street). The OSM segments that share a name are merged, and only streets with a walkable part count, never ordinary roads.
+     - parks and squares (photos inside the polygon)
+   - Score: priority + 10 × share of photos on the feature; the feature must hold at least 5% of the photos. So your apartment beats a famous museum 100 m away.
+   - Features larger than 4 km (routes, districts) are ignored.
+   - A landmark on a promenade gives a combined name, e.g. "Triumphal Arch · Passeig de Lluís Companys". So do two landmarks that split the photos between them.
+   - If nothing contains the photos (shots of a monastery from the road), the most important landmark within 250 m is used. Otherwise the name falls back to "street, town" (walkable street names only), then "neighbourhood, town".
+   - If landmark data couldn't be fetched, the fallback name is marked **name pending** in every output, and the run ends with a list of the affected stops.
    - Large stops also list up to three highlight places, judged by the photos at each spot.
    - **English names:** the OSM `name:en` or `int_name` tag first, then the English label from Wikidata (only the ID is sent), then Greek transliteration (ELOT 743 style) with a glossary for common landmark words (Θέατρο Αρχαίας Νικόπολης → "Ancient Theatre of Nikopolis"). Other scripts are left as they are.
-8. **Render:** writes the files listed above.
+8. **Render:** writes the files listed above. The route line uses short stop names ("Archaeological Site of Olympia" → "Olympia"). It uses the town instead for lodging, for street or area fallback names, and for names that stay long.
 
 ## Tests
 ```bash

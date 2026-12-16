@@ -5,7 +5,8 @@ from phototrail.translit import has_greek, to_english
 
 
 def cand(name, priority, lat, lon, bbox=None, kind="historic=archaeological_site"):
-    return dict(name=name, local=name, priority=priority, kind=kind, lat=lat, lon=lon, bbox=bbox, wikidata=None)
+    return dict(name=name, local=name, priority=priority, kind=kind, lat=lat, lon=lon, bbox=bbox, wikidata=None,
+                feature="poi", lines=None, polys=None)
 
 
 # ---------- choosing the landmark that contains the photos ----------

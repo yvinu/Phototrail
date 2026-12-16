@@ -82,13 +82,16 @@ def cmd_run(args):
         filled["xdev"] = fill_cross_device(photos, args.fill_window)
 
     clock = TripClock(photos)
-    stops = build_stops(photos, clock, args.dist_km, args.gap_min)
-    log(f"{len(stops)} stops (distance {args.dist_km} km, gap {args.gap_min} min)")
+    stops = build_stops(photos, clock, args.dist_km, args.gap_min, args.hop_km, args.hop_min)
+    log(f"{len(stops)} stops (spread {args.dist_km} km, gap {args.gap_min} min, "
+        f"move {args.hop_km} km after {args.hop_min} min)")
 
     if args.geocode:
         from .geocode import Geocoder, name_stops
         log("Reverse geocoding (OpenStreetMap; only coordinates are sent; results cached)")
-        g = Geocoder(lang=args.lang, verbose=log)
+        g = Geocoder(lang=args.lang, verbose=log, interval=args.lookup_interval, patient=args.retry_landmarks,
+                     overpass_urls=args.overpass_url)
+        log(f"  landmark servers: {', '.join(u.split('/')[2] for u in g.mirrors)}")
         name_stops(stops, g, log=log)
         log(f"  {g.calls} network requests")
     else:
@@ -112,6 +115,10 @@ def cmd_run(args):
 
     title = args.title or "Trip itinerary"
     o = args.out
+    # keep trip reports out of git whatever the folder is called (they hold personal locations)
+    gi = os.path.join(o, ".gitignore")
+    if not os.path.exists(gi):
+        open(gi, "w").write("# phototrail report: personal location data\n*\n")
     write_photos_csv(os.path.join(o, "photos.csv"), photos, clock)
     nd = write_distinct_csv(os.path.join(o, "distinct_locations.csv"), photos, clock)
     write_stops_csv(os.path.join(o, "stops.csv"), stops, clock)
@@ -119,6 +126,12 @@ def cmd_run(args):
     write_gpx(os.path.join(o, "route.gpx"), stops, clock)
     write_html(os.path.join(o, "trip.html"), stops, photos, clock, title, stats)
     log(f"\nWrote to {o}: trip.html, itinerary.md, stops.csv, distinct_locations.csv ({nd} rows), photos.csv, route.gpx")
+    pending = [s for s in stops if s.name_status == "pending"]
+    if pending:
+        log(f"\n⚠ {len(pending)} stop(s) have provisional names because landmark data could not be fetched: "
+            + ", ".join(str(s.id) for s in pending))
+        log("  Re-run the same command later (only missing lookups are fetched), or add --retry-landmarks "
+            "to wait and retry busy servers.")
 
 
 def main(argv=None):
@@ -142,8 +155,19 @@ def main(argv=None):
     r.add_argument("--title", help="title for the itinerary")
     r.add_argument("--geocode", action="store_true", help="name stops via OpenStreetMap (sends coordinates online)")
     r.add_argument("--lang", default="en", help="language for place names (default en)")
-    r.add_argument("--dist-km", type=float, default=1.5, help="max distance within a stop (default 1.5)")
+    r.add_argument("--dist-km", type=float, default=0.75,
+                   help="max distance of a photo from the stop's median point (default 0.75)")
     r.add_argument("--gap-min", type=float, default=90, help="idle minutes that start a new stop (default 90)")
+    r.add_argument("--hop-km", type=float, default=0.4,
+                   help="a move this far from the previous photo ... (default 0.4)")
+    r.add_argument("--hop-min", type=float, default=20, help="... after this many minutes starts a new stop (default 20)")
+    r.add_argument("--lookup-interval", type=float, default=3.0,
+                   help="seconds between online lookup requests (default 3)")
+    r.add_argument("--overpass-url", action="append", metavar="URL",
+                   help="Overpass API endpoint(s) to use instead of the public ones, tried in order "
+                        "(also: PHOTOTRAIL_OVERPASS env var, comma-separated)")
+    r.add_argument("--retry-landmarks", action="store_true",
+                   help="be patient with busy landmark servers: retry each request up to 3 rounds, 30 s apart")
     r.add_argument("--no-fill", action="store_true", help="do not infer locations for photos without GPS")
     r.add_argument("--no-stop-fill", action="store_true", help="skip the stop-time-window fill strategy")
     r.add_argument("--track", action="append", metavar="GPX", help="GPX track(s) to place untagged photos")
