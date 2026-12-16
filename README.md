@@ -1,4 +1,4 @@
-# phototrail v0.1
+# Phototrail v0.1
 
 Turns folders of photos (phones, DSLRs, mirrorless cameras, glasses, screenshots) into a trip itinerary. It writes a map-and-timeline web page, a Markdown itinerary, and CSV and GPX files.
 
