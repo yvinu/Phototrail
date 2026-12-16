@@ -34,6 +34,7 @@ Reports contain personal location data. Each report folder gets its own `.gitign
 ## Pipeline
 1. **Discover:** walks the folders recursively. `--video` also includes MOV and MP4 files.
 2. **Extract:** reads the files with ExifTool in batches. Results are cached in `OUT/.phototrail-cache.db`, so a re-run only reads new or changed files.
+   - Progress is reported every 100 files (`--progress-every N`), with percentage, elapsed time and estimated time left. A re-run first says how many files are cached and how many are new.
 3. **Normalize:**
    - Converts every photo's time to UTC using its recorded offset.
    - Photos with no offset get the offset of the nearest-in-time phone photo, since phones follow the local time zone.

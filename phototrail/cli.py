@@ -40,8 +40,7 @@ def _load(args, log):
     os.makedirs(args.out, exist_ok=True)
     cache = None if args.no_cache else MetaCache(os.path.join(args.out, ".phototrail-cache.db"))
     t0 = time.time()
-    meta = read_metadata([p for _, p in files], cache,
-                         progress=lambda d, n: log(f"  read metadata {d}/{n}"))
+    meta = read_metadata([p for _, p in files], cache, log=log, every=args.progress_every)
     log(f"Metadata ready in {time.time() - t0:.1f}s")
     photos = build_photos(meta, {p: r for r, p in files})
     apply_clocks(photos, _kv(args.offset, parse_offset), _kv(args.shift, parse_shift),
@@ -61,7 +60,7 @@ def _print_devices(photos, log):
 
 def cmd_devices(args):
     args.out = args.out or os.path.join(os.getcwd(), "phototrail-out")
-    photos = _load(args, print)
+    photos = _load(args, functools.partial(print, flush=True))
     _print_devices(photos, print)
 
 
@@ -149,6 +148,8 @@ def main(argv=None):
                        help="device's clock was wrong by this much; added after conversion to UTC")
         p.add_argument("--default-offset", metavar="+HH:MM", help="offset for photos with none (default: from phones)")
         p.add_argument("--no-cache", action="store_true", help="re-read all metadata")
+        p.add_argument("--progress-every", type=int, default=100, metavar="N",
+                       help="report scan progress every N files (default 100)")
 
     r = sub.add_parser("run", help="scan folders and write the itinerary")
     common(r)

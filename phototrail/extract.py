@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import time
 from typing import Callable, Iterable
 
 IMAGE_EXT = {".jpg", ".jpeg", ".heic", ".heif", ".png", ".tif", ".tiff", ".dng",
@@ -17,7 +18,7 @@ TAGS = ["Make", "Model", "SerialNumber", "InternalSerialNumber",
         "DateTimeOriginal", "CreateDate", "OffsetTimeOriginal", "OffsetTime",
         "GPSLatitude", "GPSLongitude", "GPSAltitude", "GPSDateTime"]
 
-BATCH = 500
+PROGRESS_EVERY = 100   # files per ExifTool batch, and between progress lines (issue #2)
 
 
 def discover(folders: Iterable[str], include_video: bool = False) -> list[tuple[str, str]]:
@@ -66,9 +67,35 @@ def exiftool_path() -> str:
     return p
 
 
-def read_metadata(paths: list[str], cache: MetaCache | None,
-                  progress: Callable[[int, int], None] | None = None) -> dict[str, dict]:
-    """Return {path: exiftool-json-dict}. Uncached files are read in batches."""
+def fmt_duration(sec: float) -> str:
+    sec = max(0, int(round(sec)))
+    if sec < 60:
+        return f"{sec} s"
+    m, s_ = divmod(sec, 60)
+    if m < 60:
+        return f"{m} min {s_:02d} s"
+    h, m = divmod(m, 60)
+    return f"{h} h {m:02d} min"
+
+
+def progress_line(done: int, total: int, elapsed: float) -> str:
+    """'read metadata 300/1967 (15%) · 12 s elapsed · ~1 min 10 s left'"""
+    pct = 100 * done // total if total else 100
+    line = f"read metadata {done}/{total} ({pct}%) · {fmt_duration(elapsed)} elapsed"
+    if 0 < done < total:
+        line += f" · ~{fmt_duration(elapsed / done * (total - done))} left"
+    return line
+
+
+def read_metadata(paths: list[str], cache: MetaCache | None, log: Callable[[str], None] | None = None,
+                  every: int = PROGRESS_EVERY) -> dict[str, dict]:
+    """Return {path: exiftool-json-dict}.
+
+    Cached files (unchanged size and mtime) are reused; the rest are read with ExifTool in
+    batches of `every` files, logging a progress line after each batch.
+    """
+    log = log or (lambda *_: None)
+    every = max(1, int(every))
     result: dict[str, dict] = {}
     todo = []
     for p in paths:
@@ -77,11 +104,15 @@ def read_metadata(paths: list[str], cache: MetaCache | None,
             todo.append(p)
         else:
             result[p] = m
+    cached = len(paths) - len(todo)
+    if cache:
+        log(f"  {cached:,} cached, {len(todo):,} to read" + (" (nothing new)" if not todo else ""))
     if todo:
         et = exiftool_path()
         args = ["-json", "-n", "-q", "-q", "-fast2"] + [f"-{t}" for t in TAGS]
-        for i in range(0, len(todo), BATCH):
-            chunk = todo[i:i + BATCH]
+        t0 = time.time()
+        for i in range(0, len(todo), every):
+            chunk = todo[i:i + every]
             with tempfile.NamedTemporaryFile("w", suffix=".args", delete=False) as fh:
                 fh.write("\n".join(chunk))
                 argfile = fh.name
@@ -102,6 +133,5 @@ def read_metadata(paths: list[str], cache: MetaCache | None,
                     got.append((p, result[p]))
             if cache:
                 cache.put_many(got)
-            if progress:
-                progress(min(i + BATCH, len(todo)), len(todo))
+            log("  " + progress_line(min(i + every, len(todo)), len(todo), time.time() - t0))
     return result
