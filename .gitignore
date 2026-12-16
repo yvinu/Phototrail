@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+
+# phototrail caches and outputs (contain personal location data and photo thumbnails)
+*.db
+*-out/
+greece-2025/
+*.csv
+*.gpx
+trip.html
+
+# scratch / local
+itinerary.md
+extract_and_cluster.py
+.claude/
+.DS_Store
