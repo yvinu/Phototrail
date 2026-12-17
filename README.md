@@ -1,4 +1,4 @@
-# Phototrail v0.2
+# Phototrail v0.3
 
 Turns folders of photos (phones, DSLRs, mirrorless cameras, glasses, screenshots) into a trip itinerary. It writes a map-and-timeline web page, a Markdown itinerary, and CSV and GPX files.
 
@@ -6,6 +6,34 @@ Turns folders of photos (phones, DSLRs, mirrorless cameras, glasses, screenshots
 - Python 3.9 or later. Only the standard library is used.
 - `exiftool` on your PATH. On macOS: `brew install exiftool`.
 - Thumbnails use `sips` on macOS, or Pillow (`pip install Pillow`) for JPGs elsewhere.
+
+## The app (v1 preview)
+
+A step-by-step app that runs on your Mac and opens in your browser. It walks through the same pipeline as the command line, and lets you check and correct each step:
+
+| Step | What you do |
+|---|---|
+| 1. Sources | Name the trip; add folders (**Add folder…** opens the macOS folder picker); choose whether to use online place names and map tiles |
+| 2. Scan | Read the photos' metadata, with live progress. Re-scans only read new or changed files |
+| 3. Devices & clocks | See every camera and phone on one timeline. Fix a wrong clock with a time-zone offset or a shift, and preview the effect before saving |
+| 4. Fill gaps | Choose how photos without GPS are placed, and untick any proposal you don't trust |
+| 5. Itinerary | Linked map, day timeline and stop list. Adjust the grouping sliders; rename, merge and split stops; look up place names. Every change can be undone |
+| 6. Export | Write the trip page, Markdown, CSVs and GPX to a folder |
+
+Build the interface once (needs Node.js), then start the app:
+
+```bash
+npm --prefix ui install
+npm --prefix ui run build
+python3 -m phototrail app
+```
+
+- Projects are saved as `~/Documents/Phototrail/NAME.phototrail` (one SQLite file: folders, metadata, settings and your edits). Set `PHOTOTRAIL_PROJECTS` to use another folder. Project files contain your locations; `.gitignore` excludes them.
+- Your changes to stops are stored against photos, not stop numbers, so they survive regrouping. A change whose photos are no longer in any stop is marked "no longer applies".
+- After a scan, the app works from the saved metadata, so you can review a trip with the drive unplugged (only thumbnails need the originals).
+- The app listens only on 127.0.0.1. It rejects requests addressed to any other host name, and API calls without its own header, so other web sites can't use it.
+- macOS may ask whether Terminal (or Python) may access files on a removable volume the first time you scan an external drive.
+- For interface development, run `npm --prefix ui run dev` alongside `python3 -m phototrail app --no-browser`; Vite forwards `/api` to the app.
 
 ## Usage
 ```bash

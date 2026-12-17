@@ -9,6 +9,7 @@ dist/
 # phototrail caches and outputs (contain personal location data and photo thumbnails)
 # (each report folder also gets its own .gitignore containing '*')
 reports/
+*.phototrail
 *.db
 *-out/
 greece-2025/
@@ -21,3 +22,7 @@ itinerary.md
 extract_and_cluster.py
 .claude/
 .DS_Store
+
+# app: built interface (npm --prefix ui run build) and its dependencies
+phototrail/web/
+ui/node_modules/

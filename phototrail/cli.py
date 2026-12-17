@@ -2,6 +2,7 @@
 
     phototrail run FOLDER [FOLDER ...] --out DIR [options]
     phototrail devices FOLDER [FOLDER ...]
+    phototrail app [PROJECT.phototrail]      the desktop-style app, in your browser (local only)
 """
 from __future__ import annotations
 
@@ -18,8 +19,7 @@ from .gapfill import (fill_cross_device, fill_from_stops, fill_from_track, fill_
                       share_duplicate_locations)
 from .models import fmt_offset
 from .normalize import apply_clocks, build_photos, device_report, mark_duplicates, parse_offset, parse_shift
-from .render import (make_thumbs, total_km, write_distinct_csv, write_gpx, write_html, write_markdown,
-                     write_photos_csv, write_stops_csv)
+from .render import total_km, write_report
 
 
 def _kv(items, parser):
@@ -109,28 +109,20 @@ def cmd_run(args):
                  filled=located - gps, unlocated=len(uniq) - located, duplicates=ndup, km=total_km(stops))
     log(f"Located {located}/{len(uniq)} shots ({gps} own GPS, {located - gps} filled, {len(uniq) - located} still unknown)")
 
-    if not args.no_thumbs:
-        make_thumbs(stops, per_stop=args.thumbs, log=log)
-
     title = args.title or "Trip itinerary"
-    o = args.out
-    # keep trip reports out of git whatever the folder is called (they hold personal locations)
-    gi = os.path.join(o, ".gitignore")
-    if not os.path.exists(gi):
-        open(gi, "w").write("# phototrail report: personal location data\n*\n")
-    write_photos_csv(os.path.join(o, "photos.csv"), photos, clock)
-    nd = write_distinct_csv(os.path.join(o, "distinct_locations.csv"), photos, clock)
-    write_stops_csv(os.path.join(o, "stops.csv"), stops, clock)
-    write_markdown(os.path.join(o, "itinerary.md"), stops, photos, clock, title, stats)
-    write_gpx(os.path.join(o, "route.gpx"), stops, clock)
-    write_html(os.path.join(o, "trip.html"), stops, photos, clock, title, stats)
-    log(f"\nWrote to {o}: trip.html, itinerary.md, stops.csv, distinct_locations.csv ({nd} rows), photos.csv, route.gpx")
+    write_report(args.out, photos, stops, clock, title, stats, thumbs=0 if args.no_thumbs else args.thumbs, log=log)
+    log(f"\nWrote to {args.out}: trip.html, itinerary.md, stops.csv, distinct_locations.csv, photos.csv, route.gpx")
     pending = [s for s in stops if s.name_status == "pending"]
     if pending:
         log(f"\n⚠ {len(pending)} stop(s) have provisional names because landmark data could not be fetched: "
             + ", ".join(str(s.id) for s in pending))
         log("  Re-run the same command later (only missing lookups are fetched), or add --retry-landmarks "
             "to wait and retry busy servers.")
+
+
+def cmd_app(args):
+    from .server import serve
+    serve(args.project, port=args.port, open_browser=not args.no_browser)
 
 
 def main(argv=None):
@@ -183,6 +175,12 @@ def main(argv=None):
     d = sub.add_parser("devices", help="list devices and clock offsets only")
     common(d)
     d.set_defaults(func=cmd_devices)
+
+    a = sub.add_parser("app", help="open the Phototrail app in your browser (local only)")
+    a.add_argument("project", nargs="?", help="a .phototrail project file to open")
+    a.add_argument("--port", type=int, default=8765)
+    a.add_argument("--no-browser", action="store_true", help="don't open a browser window")
+    a.set_defaults(func=cmd_app)
 
     args = ap.parse_args(argv)
     if args.cmd == "run" and not args.out:

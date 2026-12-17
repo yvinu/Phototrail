@@ -51,6 +51,11 @@ class MetaCache:
             return json.loads(row[2])
         return None
 
+    def load_all(self, paths) -> dict:
+        """Stored metadata for these paths without checking the files (fast; works offline)."""
+        want = set(paths)
+        return {p: json.loads(j) for p, j in self.db.execute("SELECT path, json FROM meta") if p in want}
+
     def put_many(self, items: list[tuple[str, dict]]):
         rows = []
         for path, meta in items:
@@ -88,11 +93,13 @@ def progress_line(done: int, total: int, elapsed: float) -> str:
 
 
 def read_metadata(paths: list[str], cache: MetaCache | None, log: Callable[[str], None] | None = None,
-                  every: int = PROGRESS_EVERY) -> dict[str, dict]:
+                  every: int = PROGRESS_EVERY,
+                  progress: Callable[[int, int, int], None] | None = None) -> dict[str, dict]:
     """Return {path: exiftool-json-dict}.
 
     Cached files (unchanged size and mtime) are reused; the rest are read with ExifTool in
-    batches of `every` files, logging a progress line after each batch.
+    batches of `every` files, logging a progress line after each batch. `progress(done, total,
+    cached)` is also called after each batch (done/total count only the files being read).
     """
     log = log or (lambda *_: None)
     every = max(1, int(every))
@@ -107,6 +114,8 @@ def read_metadata(paths: list[str], cache: MetaCache | None, log: Callable[[str]
     cached = len(paths) - len(todo)
     if cache:
         log(f"  {cached:,} cached, {len(todo):,} to read" + (" (nothing new)" if not todo else ""))
+    if progress:
+        progress(0, len(todo), cached)
     if todo:
         et = exiftool_path()
         args = ["-json", "-n", "-q", "-q", "-fast2"] + [f"-{t}" for t in TAGS]
@@ -134,4 +143,6 @@ def read_metadata(paths: list[str], cache: MetaCache | None, log: Callable[[str]
             if cache:
                 cache.put_many(got)
             log("  " + progress_line(min(i + every, len(todo)), len(todo), time.time() - t0))
+            if progress:
+                progress(min(i + every, len(todo)), len(todo), cached)
     return result

@@ -148,5 +148,6 @@ Each untagged photo goes through a set of strategies in order of confidence. Eac
 |---|---|---|
 | **v0 (CLI + HTML)** | Package the prototype as `phototrail` CLI: extract, normalize, gap-fill strategies 1–4, cluster, geocode, export a self-contained HTML map and timeline | ~1 week |
 | **v1 (desktop app)** | Tauri UI with the wizard, clock-correction screen, linked map, timeline and stop list, plus manual edits | 3–4 weeks |
+| ↳ *v1 status (Dec 2026)* | *Built first as a local web app (`phototrail app`): Python standard-library server plus a React UI, so it can be wrapped in Tauri or Electron later without a rewrite. All six screens work end to end, with a `.phototrail` project file and rename/merge/split edits that survive regrouping. Not yet: dragging a stop's pin, moving photos between stops, per-photo manual placement, native packaging.* | |
 | **v1.1** | GPX and Google Timeline import, XMP write-back, offline map tiles | 1–2 weeks |
 | **v2** | Visual-similarity and landmark gap-fill, storyboard animation, video support | later |

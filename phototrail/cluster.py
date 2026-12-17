@@ -107,26 +107,33 @@ def dense_spots(ps, k=4, min_sep_km=0.3, min_photos=4):
     return out
 
 
+def make_stop(i: int, g: list[Photo], clock: TripClock) -> Stop:
+    """A stop from a group of located photos: position, radius, naming anchor, kind."""
+    g.sort(key=lambda p: p.t_utc)
+    s = Stop(id=i, photos=g)
+    # position = medoid of the GPS photos: always a real photo location, never pulled
+    # off a promenade into a side street by a few outliers (an average can be)
+    src = [(p.lat, p.lon) for p in g if p.has_gps] or [(p.lat, p.lon) for p in g]
+    s.lat, s.lon = medoid(src)
+    s.radius_km = max(haversine_km(s.lat, s.lon, p.lat, p.lon) for p in g)
+    spots = dense_spots(g, k=1)
+    s.anchor_lat, s.anchor_lon = (spots[0][0], spots[0][1]) if spots else (s.lat, s.lon)
+    ls, le = clock.local(s.start), clock.local(s.end)
+    if ls.date() != le.date():
+        s.kind = "overnight"
+    elif len(g) < 3 and (s.end - s.start) < timedelta(minutes=10):
+        s.kind = "pass-through"
+    for p in g:
+        p.stop_id = i
+    return s
+
+
 def build_stops(photos: list[Photo], clock: TripClock, dist_km: float = 0.75, gap_min: float = 90,
-                hop_km: float = 0.4, hop_min: float = 20) -> list[Stop]:
+                hop_km: float = 0.4, hop_min: float = 20, edits=None) -> list[Stop]:
+    """Cluster photos into stops. `edits` (split/merge, see edits.py) are applied to the groups
+    before the stops are built, so manual changes survive re-clustering."""
     groups = merge_revisits(segment(photos, dist_km, gap_min, hop_km, hop_min), clock, dist_km)
-    stops = []
-    for i, g in enumerate(groups, 1):
-        g.sort(key=lambda p: p.t_utc)
-        s = Stop(id=i, photos=g)
-        # position = medoid of the GPS photos: always a real photo location, never pulled
-        # off a promenade into a side street by a few outliers (an average can be)
-        src = [(p.lat, p.lon) for p in g if p.has_gps] or [(p.lat, p.lon) for p in g]
-        s.lat, s.lon = medoid(src)
-        s.radius_km = max(haversine_km(s.lat, s.lon, p.lat, p.lon) for p in g)
-        spots = dense_spots(g, k=1)
-        s.anchor_lat, s.anchor_lon = (spots[0][0], spots[0][1]) if spots else (s.lat, s.lon)
-        ls, le = clock.local(s.start), clock.local(s.end)
-        if ls.date() != le.date():
-            s.kind = "overnight"
-        elif len(g) < 3 and (s.end - s.start) < timedelta(minutes=10):
-            s.kind = "pass-through"
-        for p in g:
-            p.stop_id = i
-        stops.append(s)
-    return stops
+    if edits:
+        from .edits import apply_group_edits
+        groups = apply_group_edits(groups, edits)
+    return [make_stop(i, g, clock) for i, g in enumerate(groups, 1)]

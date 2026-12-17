@@ -28,7 +28,7 @@ from collections import defaultdict
 from .geo import dist_to_polyline_m, haversine_km, point_in_polygon
 from .translit import has_greek, to_english
 
-UA = "phototrail/0.2 (offline-first photo itinerary tool)"
+UA = "phototrail/0.3 (offline-first photo itinerary tool)"
 NOMINATIM = "https://nominatim.openstreetmap.org/reverse"
 WIKIDATA = "https://www.wikidata.org/w/api.php"
 # Public Overpass servers, healthiest first (checked Dec 2026). kumi.systems and private.coffee were
@@ -324,7 +324,8 @@ class BrokenMirror(Exception):
 
 class Geocoder:
     def __init__(self, cache_path: str | None = None, lang: str = "en", verbose=print,
-                 interval: float = 3.0, patient: bool = False, overpass_urls: list[str] | None = None):
+                 interval: float = 3.0, patient: bool = False, overpass_urls: list[str] | None = None,
+                 offline: bool = False):
         cache_path = cache_path or os.path.expanduser("~/.cache/phototrail/geocache.db")
         os.makedirs(os.path.dirname(cache_path), exist_ok=True)
         self.db = sqlite3.connect(cache_path)
@@ -339,6 +340,8 @@ class Geocoder:
         self.mirrors = list(overpass_urls or env or OVERPASS_MIRRORS)
         self.overpass_fails = {u: 0 for u in self.mirrors}
         self.dead: set[str] = set()       # mirrors that returned error pages: skipped for this run
+        self.offline = offline            # cache only: never touch the network (used by the app's views)
+        self.misses = 0                   # lookups that were needed but not answered
 
     def _get(self, key):
         row = self.db.execute("SELECT json FROM cache WHERE key=?", (key,)).fetchone()
@@ -363,6 +366,9 @@ class Geocoder:
         self._last = time.time()
 
     def _http(self, url, data=None, timeout=40, attempts=4):
+        if self.offline:
+            self.misses += 1
+            return None
         for attempt in range(attempts):
             self._throttle()
             try:
@@ -418,6 +424,9 @@ class Geocoder:
         return json.loads(raw)
 
     def _overpass(self, query):
+        if self.offline:
+            self.misses += 1
+            return None
         body = urllib.parse.urlencode({"data": query}).encode()
         rounds = 3 if self.patient else 1
         for rnd in range(rounds):
@@ -593,7 +602,9 @@ def name_stops(stops, geocoder: Geocoder, highlight_radius_km: float = 0.4, log=
                     seen.add(k)
                     cands.append(c)
         label, best = compose_name(cands, pts, (s.anchor_lat, s.anchor_lon), geocoder.english_name)
+        before = getattr(geocoder, "misses", 0)
         pl = geocoder.place(s.anchor_lat, s.anchor_lon)
+        complete &= getattr(geocoder, "misses", 0) == before
         s.locality = ", ".join(x for x in (pl["area"], pl["locality"]) if x)
         s.region, s.address = pl["region"], pl["address"]
         s.name_feature = best["feature"] if best else ""

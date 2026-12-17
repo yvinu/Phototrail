@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "phototrail"
-version = "0.2.0"
+version = "0.3.0"
 description = "Build a trip itinerary (map, timeline, stops) from photo GPS metadata"
 requires-python = ">=3.9"
 dependencies = []          # stdlib only; needs the exiftool binary on PATH
@@ -15,3 +15,6 @@ phototrail = "phototrail.cli:main"
 
 [tool.setuptools]
 packages = ["phototrail"]
+
+[tool.setuptools.package-data]
+phototrail = ["web/*", "web/assets/*"]   # the app's built interface, if built

@@ -9,7 +9,6 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
 from collections import Counter, OrderedDict
 
 from .geo import haversine_km
@@ -175,43 +174,32 @@ def write_markdown(path, stops, photos, clock, title, stats, include_pass_throug
 
 
 # ---------- thumbnails ----------
-def make_thumbs(stops, per_stop=4, size=360, log=print):
-    sips = shutil.which("sips")
-    try:
-        from PIL import Image  # noqa
-        have_pil = True
-    except Exception:
-        have_pil = False
-    tmpdir = tempfile.mkdtemp(prefix="phototrail-thumbs-")
-    made = 0
+THUMB_CACHE = os.path.expanduser("~/.cache/phototrail/thumbs")
+
+
+def make_thumbs(stops, per_stop=4, size=360, log=print, cache_dir=None):
+    """Embed `per_stop` photos per stop, spread evenly over the visit (time order).
+
+    Thumbnails go through the shared on-disk cache, so photos already previewed in the app,
+    or in an earlier export, are not read from the (possibly slow, external) drive again.
+    """
+    cache_dir = cache_dir or THUMB_CACHE
+    plan = []
     for s in stops:
         cands = [p for p in s.photos if p.dup_of is None and p.ext in (".jpg", ".jpeg", ".heic", ".heif")]
-        if not cands:
-            continue
-        step = max(1, len(cands) // per_stop)
-        picks = cands[step // 2::step][:per_stop]
         s.thumbs = []
-        for i, p in enumerate(picks):
-            out = os.path.join(tmpdir, f"{s.id}_{i}.jpg")
-            ok = False
-            if sips:
-                r = subprocess.run([sips, "-Z", str(size), "-s", "format", "jpeg", "-s", "formatOptions", "70",
-                                    p.path, "--out", out], capture_output=True)
-                ok = r.returncode == 0 and os.path.exists(out)
-            if not ok and have_pil and p.ext in (".jpg", ".jpeg"):
-                try:
-                    from PIL import Image, ImageOps
-                    im = ImageOps.exif_transpose(Image.open(p.path))
-                    im.thumbnail((size, size))
-                    im.convert("RGB").save(out, "JPEG", quality=70)
-                    ok = True
-                except Exception:
-                    ok = False
-            if ok:
-                s.thumbs.append(dict(src="data:image/jpeg;base64," + base64.b64encode(open(out, "rb").read()).decode(),
-                                     file=os.path.basename(p.path), time=p.t_utc.isoformat()))
-                made += 1
-    shutil.rmtree(tmpdir, ignore_errors=True)
+        if cands:
+            step = max(1, len(cands) // per_stop)
+            plan += [(s, p) for p in cands[step // 2::step][:per_stop]]
+    made = 0
+    for i, (s, p) in enumerate(plan, 1):
+        out = thumbnail(p.path, cache_dir, size)
+        if out:
+            s.thumbs.append(dict(src="data:image/jpeg;base64," + base64.b64encode(open(out, "rb").read()).decode(),
+                                 file=os.path.basename(p.path), time=p.t_utc.isoformat()))
+            made += 1
+        if i % 20 == 0 and i < len(plan):
+            log(f"  thumbnails {i}/{len(plan)}")
     log(f"  {made} thumbnails embedded")
 
 
@@ -344,3 +332,61 @@ svg.innerHTML=g;svg.querySelectorAll('.blk').forEach(r=>{r.onclick=()=>{select(+
 
 def total_km(stops):
     return sum(haversine_km(a.lat, a.lon, b.lat, b.lon) for a, b in zip(stops, stops[1:]))
+
+
+OUTPUTS = {"html": "trip.html", "markdown": "itinerary.md", "stops": "stops.csv",
+           "distinct": "distinct_locations.csv", "photos": "photos.csv", "gpx": "route.gpx"}
+
+
+def write_report(out, photos, stops, clock, title, stats, outputs=None, thumbs=4, log=print) -> list[str]:
+    """Write the chosen outputs (keys of OUTPUTS; default all) into folder `out`. Returns file names."""
+    outputs = set(outputs or OUTPUTS)
+    os.makedirs(out, exist_ok=True)
+    # keep trip reports out of git whatever the folder is called (they hold personal locations)
+    gi = os.path.join(out, ".gitignore")
+    if not os.path.exists(gi):
+        open(gi, "w").write("# phototrail report: personal location data\n*\n")
+    if "html" in outputs and thumbs:
+        make_thumbs(stops, per_stop=thumbs, log=log)
+    j = lambda k: os.path.join(out, OUTPUTS[k])
+    if "photos" in outputs:
+        write_photos_csv(j("photos"), photos, clock)
+    if "distinct" in outputs:
+        write_distinct_csv(j("distinct"), photos, clock)
+    if "stops" in outputs:
+        write_stops_csv(j("stops"), stops, clock)
+    if "markdown" in outputs:
+        write_markdown(j("markdown"), stops, photos, clock, title, stats)
+    if "gpx" in outputs:
+        write_gpx(j("gpx"), stops, clock)
+    if "html" in outputs:
+        write_html(j("html"), stops, photos, clock, title, stats)
+    return [OUTPUTS[k] for k in OUTPUTS if k in outputs]
+
+
+def thumbnail(path: str, cache_dir: str, size: int = 400) -> str | None:
+    """Path of a cached JPEG thumbnail for one photo (made with sips, or Pillow), or None."""
+    import hashlib
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = hashlib.sha1(f"{path}|{st.st_size}|{st.st_mtime}|{size}".encode()).hexdigest()
+    out = os.path.join(cache_dir, key[:2], key + ".jpg")
+    if os.path.exists(out):
+        return out
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    sips = shutil.which("sips")
+    if sips:
+        r = subprocess.run([sips, "-Z", str(size), "-s", "format", "jpeg", "-s", "formatOptions", "70",
+                            path, "--out", out], capture_output=True)
+        if r.returncode == 0 and os.path.exists(out):
+            return out
+    try:
+        from PIL import Image, ImageOps
+        im = ImageOps.exif_transpose(Image.open(path))
+        im.thumbnail((size, size))
+        im.convert("RGB").save(out, "JPEG", quality=70)
+        return out
+    except Exception:
+        return None
