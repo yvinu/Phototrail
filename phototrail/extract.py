@@ -41,7 +41,7 @@ class MetaCache:
     """SQLite cache of ExifTool output keyed by path + size + mtime."""
 
     def __init__(self, db_path: str):
-        self.db = sqlite3.connect(db_path)
+        self.db = sqlite3.connect(db_path, timeout=30)    # waits for other writers to the same file
         self.db.execute("CREATE TABLE IF NOT EXISTS meta(path TEXT PRIMARY KEY, size INT, mtime REAL, json TEXT)")
 
     def get(self, path: str):
@@ -50,6 +50,9 @@ class MetaCache:
         if row and row[0] == st.st_size and abs(row[1] - st.st_mtime) < 1e-3:
             return json.loads(row[2])
         return None
+
+    def close(self):
+        self.db.close()
 
     def load_all(self, paths) -> dict:
         """Stored metadata for these paths without checking the files (fast; works offline)."""

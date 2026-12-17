@@ -74,7 +74,7 @@ def list_projects(folder: str | None = None) -> list[dict]:
             if f.endswith(SUFFIX):
                 p = os.path.join(folder, f)
                 try:
-                    db = sqlite3.connect(p)
+                    db = sqlite3.connect(p, timeout=5)
                     row = db.execute("SELECT json FROM kv WHERE key='settings'").fetchone()
                     db.close()
                     title = json.loads(row[0]).get("title") if row else ""
@@ -96,17 +96,25 @@ class Project:
     def __init__(self, path: str):
         self.path = os.path.abspath(os.path.expanduser(path))
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        self.db = sqlite3.connect(self.path, check_same_thread=False)
-        self.db.execute("CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, json TEXT)")
-        self.db.execute("CREATE TABLE IF NOT EXISTS edits(id INTEGER PRIMARY KEY AUTOINCREMENT, json TEXT, "
-                        "created REAL)")
-        self.db.commit()
+        # One connection, shared by the app's request threads. sqlite3 connections are not safe
+        # to use from several threads at once, so every use goes through self.lock. WAL lets the
+        # scan's separate metadata connection write while views read; a 30 s busy timeout covers
+        # the rest.
         self.lock = threading.RLock()
+        self.db = sqlite3.connect(self.path, check_same_thread=False, timeout=30)
+        with self.lock:
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, json TEXT)")
+            self.db.execute("CREATE TABLE IF NOT EXISTS edits(id INTEGER PRIMARY KEY AUTOINCREMENT, json TEXT, "
+                            "created REAL)")
+            self.db.execute("CREATE TABLE IF NOT EXISTS meta(path TEXT PRIMARY KEY, size INT, mtime REAL, json TEXT)")
+            self.db.commit()
         self._meta = None          # (files, {path: exiftool dict}) loaded from the cache
 
     # ------------------------------------------------------------ storage
     def _kv(self, key, default=None):
-        row = self.db.execute("SELECT json FROM kv WHERE key=?", (key,)).fetchone()
+        with self.lock:
+            row = self.db.execute("SELECT json FROM kv WHERE key=?", (key,)).fetchone()
         return json.loads(row[0]) if row else default
 
     def _set_kv(self, key, value):
@@ -129,7 +137,8 @@ class Project:
 
     @property
     def edits(self) -> list[dict]:
-        rows = self.db.execute("SELECT id, json FROM edits ORDER BY id").fetchall()
+        with self.lock:
+            rows = self.db.execute("SELECT id, json FROM edits ORDER BY id").fetchall()
         return [dict(json.loads(j), id=i) for i, j in rows]
 
     def add_edit(self, edit: dict) -> int:
@@ -170,7 +179,11 @@ class Project:
             raise ValueError("add at least one folder first")
         files = discover(folders, include_video=st["include_video"])
         log(f"Found {len(files):,} files in {len(folders)} folder(s)")
-        meta = read_metadata([p for _, p in files], MetaCache(self.path), log=log, progress=progress)
+        cache = MetaCache(self.path)
+        try:
+            meta = read_metadata([p for _, p in files], cache, log=log, progress=progress)
+        finally:
+            cache.close()
         with self.lock:
             self._set_kv("files", files)
             self._set_kv("scan", {"at": time.time(), "files": len(files)})
@@ -187,7 +200,11 @@ class Project:
                 # metadata as of the last scan; files aren't touched, so a trip can be reviewed
                 # with the drive unplugged (only thumbnails need the originals)
                 files = [tuple(x) for x in self._kv("files", [])]
-                self._meta = (files, MetaCache(self.path).load_all(p for _, p in files))
+                cache = MetaCache(self.path)
+                try:
+                    self._meta = (files, cache.load_all(p for _, p in files))
+                finally:
+                    cache.close()
             return self._meta
 
     def photos(self, clocks=None):

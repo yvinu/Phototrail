@@ -10,6 +10,8 @@ dist/
 # (each report folder also gets its own .gitignore containing '*')
 reports/
 *.phototrail
+*.phototrail-wal
+*.phototrail-shm
 *.db
 *-out/
 greece-2025/

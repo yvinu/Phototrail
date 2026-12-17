@@ -209,3 +209,43 @@ def test_export_job_writes_report(server, tmp_path):
     assert sorted(job["result"]["files"]) == ["itinerary.md", "route.gpx", "stops.csv"]
     assert (out / "stops.csv").exists() and (out / ".gitignore").read_text().strip().endswith("*")
     assert not (out / "trip.html").exists()
+
+
+def test_concurrent_requests_and_scan_writes_do_not_lock_or_crash(tmp_path):
+    """Regression (database is locked): the app's request threads share the project connection
+    while a scan writes metadata through its own. Run in a child process: before the fix the
+    shared connection could crash the interpreter outright."""
+    import subprocess
+    import sys
+    import textwrap
+    code = textwrap.dedent(f"""
+        import threading
+        from phototrail.project import Project
+        from phototrail.extract import MetaCache
+        P = {str(tmp_path / "stress.phototrail")!r}
+        pr = Project(P)
+        pr.update({{"title": "x", "folders": ["/tmp"]}})
+        stop, errs = False, []
+        def ui():
+            i = 0
+            while not stop:
+                try:
+                    pr.update({{"step": "scan" if i % 2 else "sources"}}); pr.settings; pr.scanned; pr.edits
+                except Exception as e:
+                    errs.append(repr(e))
+                i += 1
+        ts = [threading.Thread(target=ui) for _ in range(4)]
+        [t.start() for t in ts]
+        c = MetaCache(P)                       # what a scan does, on its own connection
+        for k in range(30):
+            c.db.executemany("INSERT OR REPLACE INTO meta VALUES (?,?,?,?)",
+                             [(f"/p{{k}}_{{i}}", 1, 0.0, "{{}}") for i in range(100)])
+            c.db.commit()
+        stop = True
+        [t.join() for t in ts]
+        assert not errs, errs[:3]
+        print("ok", pr.settings["step"])
+    """)
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, (r.returncode, r.stderr[-800:])
+    assert r.stdout.startswith("ok")
